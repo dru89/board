@@ -147,6 +147,20 @@ time:
           - component.update: epaper
 
 interval:
+  # level-triggered backup for the busy watchdog: the edge-triggered
+  # delayed_on missed a wedge on 2026-08-26 (2h stuck, no fire); this
+  # polls the stuck STATE every 5 min regardless of how it arose.
+  # panel_recover is mode:single, so overlap with the edge path is safe.
+  - interval: 5min
+    then:
+      - if:
+          condition:
+            binary_sensor.is_on: panel_busy_watchdog
+          then:
+            - logger.log:
+                level: ERROR
+                format: "Busy stuck at interval check - running recovery"
+            - script.execute: panel_recover
   # fallback refresh while HA time is not yet synced (shows the
   # "Connecting…" splash instead of leaving stale content on screen).
   # Uses a FULL refresh: after a reboot the panel's own RAM may hold a
