@@ -17,6 +17,11 @@ esp32:
     type: esp-idf
     sdkconfig_options:
       CONFIG_XTAL_FREQ_40: 'y'
+      # Task watchdog 5 s -> 15 s. waveshare_epaper sends the frame one SPI
+      # transaction per byte, so a redraw blocks the loop ~4.5 s on ESPHome
+      # 2026.6.5 and ~6.6 s on 2026.9+, which tripped the 5 s default
+      # (crash-loop, 2026-11-27). Remove once the driver batches its writes.
+      CONFIG_ESP_TASK_WDT_TIMEOUT_S: '15'
     advanced:
       # rollback's valid-marking flash write on first boot suspends the
       # flash cache and races the first display render (SPI driver code

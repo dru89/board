@@ -89,12 +89,14 @@ Copy `secrets.yaml.example` to `secrets.yaml` and fill in wifi credentials,
 an API encryption key, and an OTA password. Then:
 
 ```bash
-uvx --from esphome==2026.6.5 esphome run dashboard.yaml --device <ip>
+uvx --from esphome==2026.11.1 esphome run dashboard.yaml --device <ip>
 ```
 
-Always build with ESPHome **2026.6.5**. A 2026.9.0 build crash-looped this device
-(task watchdog resets about once a minute, 2026-11-27); 2026.6.5 has run it stably
-since August. Test any version bump with a 5-minute soak before trusting it.
+Build with the pinned ESPHome version (**2026.11.1**) and soak any version bump for
+5 minutes before trusting it. A 2026.9.0 build crash-looped this device: each redraw
+blocks the main loop for several seconds (the driver sends the frame one byte per SPI
+transaction), and on 2026.9 that took ~6.6 s, past the 5 s task watchdog. The config
+now raises the watchdog to 15 s. Redraws on 2026.11.1 take ~4.5 s, same as 2026.6.5.
 
 USB flashing needs serial access (`uucp` group or `chmod a+rw /dev/ttyUSB0`).
 The device is `eink-dashboard` on the IoT network; mDNS doesn't resolve
