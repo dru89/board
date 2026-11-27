@@ -89,9 +89,12 @@ Copy `secrets.yaml.example` to `secrets.yaml` and fill in wifi credentials,
 an API encryption key, and an OTA password. Then:
 
 ```bash
-esphome run dashboard.yaml                          # OTA (device on wifi)
-esphome run dashboard.yaml --device /dev/ttyUSB0    # first flash / rescue
+uvx --from esphome==2026.6.5 esphome run dashboard.yaml --device <ip>
 ```
+
+Always build with ESPHome **2026.6.5**. A 2026.9.0 build crash-looped this device
+(task watchdog resets about once a minute, 2026-11-27); 2026.6.5 has run it stably
+since August. Test any version bump with a 5-minute soak before trusting it.
 
 USB flashing needs serial access (`uucp` group or `chmod a+rw /dev/ttyUSB0`).
 The device is `eink-dashboard` on the IoT network; mDNS doesn't resolve

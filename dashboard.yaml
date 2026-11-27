@@ -424,6 +424,9 @@ display:
       static const char *MON3[] = {"JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"};
       static const char *MON_FULL[] = {"January","February","March","April","May","June","July","August","September","October","November","December"};
 
+      // numeric HA sensors read NAN when the entity is unavailable; has_state()
+      // alone stays true, which printed "EV nan%"
+      auto ok = [](esphome::sensor::Sensor *s) -> bool { return s->has_state() && !std::isnan(s->state); };
       auto text_w = [&](const char *s, esphome::display::BaseFont *f) -> int {
         int x1, y1, w, h;
         it.get_text_bounds(0, 0, s, f, TextAlign::TOP_LEFT, &x1, &y1, &w, &h);
@@ -517,16 +520,16 @@ display:
       else if (cond == "windy" || cond == "windy-variant") wx_label = "Windy";
 
       if (wx_icon != nullptr) it.print(24, 204, id(mdi_lg), wx_icon);
-      if (id(wx_temp).has_state())
+      if (ok(id(wx_temp)))
         it.printf(124, 200, id(font_temp), "%.0f°", id(wx_temp).state);
       // condition line spans the full column below the icon/temp row — the
       // space right of the icon can't fit "Partly cloudy · feels 100°"
-      if (id(wx_feels).has_state())
+      if (ok(id(wx_feels)))
         it.printf(COL_C, 284, id(font_small), TextAlign::TOP_CENTER,
                   "%s · feels %.0f°", wx_label, id(wx_feels).state);
       else
         it.print(COL_C, 284, id(font_small), TextAlign::TOP_CENTER, wx_label);
-      if (id(wx_high).has_state() && id(wx_low).has_state())
+      if (ok(id(wx_high)) && ok(id(wx_low)))
         it.printf(COL_C, 312, id(font_hl), TextAlign::TOP_CENTER, "H %.0f°   L %.0f°",
                   id(wx_high).state, id(wx_low).state);
       {
@@ -536,14 +539,14 @@ display:
         // the column.
         char line2[64] = "";
         std::string rat = id(rain_at).has_state() ? id(rain_at).state : "";
-        if (id(wx_rain).has_state() && id(wx_wind).has_state()) {
+        if (ok(id(wx_rain)) && ok(id(wx_wind))) {
           if (id(wx_rain).state > 0 && !rat.empty())
             snprintf(line2, sizeof(line2), "Rain %.0f%% ~%s  ·  Wind %.0f",
                      id(wx_rain).state, rat.c_str(), id(wx_wind).state);
           else
             snprintf(line2, sizeof(line2), "Rain %.0f%%  ·  Wind %.0f mph",
                      id(wx_rain).state, id(wx_wind).state);
-        } else if (id(wx_wind).has_state()) {
+        } else if (ok(id(wx_wind))) {
           snprintf(line2, sizeof(line2), "Wind %.0f mph", id(wx_wind).state);
         }
         if (line2[0]) it.print(COL_C, 344, id(font_small), TextAlign::TOP_CENTER, line2);
@@ -566,13 +569,13 @@ display:
           x += 34;
           if (recycling) { it.print(x, 378, id(mdi_md), COLOR_OFF, "\U000F044C"); x += 34; }
           it.print(x, 391, id(font_hdr), COLOR_OFF, TextAlign::CENTER_LEFT, label);
-        } else if (id(tmrw_high).has_state() && id(tmrw_low).has_state()) {
+        } else if (ok(id(tmrw_high)) && ok(id(tmrw_low))) {
           // no trash badge tonight: tomorrow's forecast fills the slot
           char base[40];
           snprintf(base, sizeof(base), "Tomorrow  %.0f° / %.0f°",
                    id(tmrw_high).state, id(tmrw_low).state);
           std::string line = base;
-          if (id(tmrw_rain).has_state() && id(tmrw_rain).state > 0) {
+          if (ok(id(tmrw_rain)) && id(tmrw_rain).state > 0) {
             char r[16];
             snprintf(r, sizeof(r), "  ·  %.0f%%", id(tmrw_rain).state);
             if (text_w((line + r).c_str(), id(font_status)) + 34 <= LEFT_W - 2 * MARGIN)
@@ -772,13 +775,18 @@ display:
               if (open) items.push_back({"\U000F06DA", "Garage open", true, false});
               else items.push_back({"\U000F06D9", "Closed", false, true});
             }
-          } else if (tok == "ev" && id(ev_batt).has_state()) {
-            char b[16];
-            snprintf(b, sizeof(b), "EV %.0f%%", id(ev_batt).state);
-            float th = id(ev_batt_thresh).has_state() ? id(ev_batt_thresh).state : 20.0f;
-            bool low = id(ev_batt).state <= th;
-            items.push_back({"\U000F0B6C", b, low, !low});
-          } else if (tok == "temp" && id(indoor_temp).has_state()) {
+          } else if (tok == "ev") {
+            if (ok(id(ev_batt))) {
+              char b[16];
+              snprintf(b, sizeof(b), "EV %.0f%%", id(ev_batt).state);
+              float th = ok(id(ev_batt_thresh)) ? id(ev_batt_thresh).state : 20.0f;
+              bool low = id(ev_batt).state <= th;
+              items.push_back({"\U000F0B6C", b, low, !low});
+            } else {
+              // EV integration unavailable (usually a lapsed sign-in)
+              items.push_back({"\U000F0B6C", "EV --", false, true});
+            }
+          } else if (tok == "temp" && ok(id(indoor_temp))) {
             char b[16];
             snprintf(b, sizeof(b), "%.0f° in", id(indoor_temp).state);
             items.push_back({"\U000F050F", b, false, true});
@@ -787,14 +795,14 @@ display:
         // pet-care pill (welfare beats hardware: renders before batteries)
         if (id(pet_worst).has_state() && !id(pet_worst).state.empty()) {
           std::string txt = id(pet_worst).state;
-          int cnt = id(pet_count).has_state() ? (int)id(pet_count).state : 1;
+          int cnt = ok(id(pet_count)) ? (int)id(pet_count).state : 1;
           if (cnt > 1) txt += "  +" + std::to_string(cnt - 1);
           items.push_back({"\U000F03E9", txt, true, false});
         }
         // battery alert pill (always shown when present)
         if (id(batt_worst).has_state() && !id(batt_worst).state.empty()) {
           std::string txt = id(batt_worst).state;
-          int cnt = id(batt_low_count).has_state() ? (int)id(batt_low_count).state : 1;
+          int cnt = ok(id(batt_low_count)) ? (int)id(batt_low_count).state : 1;
           if (cnt > 1) txt += "  +" + std::to_string(cnt - 1);
           items.push_back({"\U000F0083", txt, true, false});
         }
