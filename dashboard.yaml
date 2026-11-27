@@ -17,10 +17,10 @@ esp32:
     type: esp-idf
     sdkconfig_options:
       CONFIG_XTAL_FREQ_40: 'y'
-      # Task watchdog 5 s -> 15 s. waveshare_epaper sends the frame one SPI
-      # transaction per byte, so a redraw blocks the loop ~4.5 s on ESPHome
-      # 2026.6.5 and ~6.6 s on 2026.9+, which tripped the 5 s default
-      # (crash-loop, 2026-11-27). Remove once the driver batches its writes.
+      # Task watchdog 5 s -> 15 s. The old waveshare_epaper driver blocked the
+      # loop ~4.5-6.6 s per redraw and tripped the 5 s default (crash-loop,
+      # 2026-11-27). epaper_spi sends in 10 ms slices (max ~66 ms block), so
+      # this is now only margin; safe to drop after a period of stability.
       CONFIG_ESP_TASK_WDT_TIMEOUT_S: '15'
     advanced:
       # rollback's valid-marking flash write on first boot suspends the
@@ -79,7 +79,6 @@ script:
       - delay: 3s
       - output.turn_on: display_pwr
       - delay: 1s
-      - lambda: 'id(epaper).initialize();'
       - lambda: 'id(recovery_count) += 1;'
       # counter lives HA-side (input_number survives device reboots; the
       # device hosts NO local sensor entity for it — a template sensor
@@ -92,16 +91,7 @@ script:
   - id: full_refresh
     mode: single
     then:
-      # reset the driver's update counter so the next render takes the
-      # normal full-refresh path. (Do NOT use set_full_update_every(1):
-      # that selects a legacy code path in the driver with opposite data
-      # polarity, which renders the whole frame inverted until the next
-      # partial update.)
-      - lambda: |-
-          struct ForceFull : public esphome::waveshare_epaper::WaveshareEPaper7P5InV2P {
-            void force() { this->at_update_ = 0; }
-          };
-          static_cast<ForceFull *>(id(epaper))->force();
+      - epaper_spi.full_update_next: epaper
       - component.update: epaper
 
 ota:
@@ -408,8 +398,9 @@ font:
 
 # ----------------------------------------------------------------- display
 display:
-  - platform: waveshare_epaper
+  - platform: epaper_spi
     id: epaper
+    model: waveshare-7.5in-v2
     cs_pin: GPIO19
     dc_pin: GPIO17
     busy_pin:
@@ -417,7 +408,6 @@ display:
       inverted: true
       allow_other_uses: true
     reset_pin: GPIO16
-    model: 7.50inv2p
     update_interval: never
     full_update_every: 30
     lambda: |-
@@ -437,12 +427,16 @@ display:
         it.get_text_bounds(0, 0, s, f, TextAlign::TOP_LEFT, &x1, &y1, &w, &h);
         return w;
       };
-      auto hline = [&](int x, int y, int w2, int t) { it.filled_rectangle(x, y, w2, t); };
+      // epaper_spi follows ESPHome's convention that COLOR_ON is white (the old
+      // waveshare_epaper driver treated it as black), so draw with explicit colors
+      const Color INK(0, 0, 0);
+      const Color PAPER(255, 255, 255);
+      auto hline = [&](int x, int y, int w2, int t) { it.filled_rectangle(x, y, w2, t, INK); };
       auto pill = [&](int x0, int y0, int x1, int y1) {
         int r = (y1 - y0) / 2, cy = (y0 + y1) / 2;
-        it.filled_circle(x0 + r, cy, r);
-        it.filled_circle(x1 - r, cy, r);
-        it.filled_rectangle(x0 + r, y0, x1 - x0 - 2 * r, y1 - y0);
+        it.filled_circle(x0 + r, cy, r, INK);
+        it.filled_circle(x1 - r, cy, r, INK);
+        it.filled_rectangle(x0 + r, y0, x1 - x0 - 2 * r, y1 - y0, INK);
       };
       // days since 1970-01-01 for a civil date (Hinnant's algorithm)
       auto days_from_civil = [](int y, int m, int d) -> long {
@@ -456,13 +450,13 @@ display:
 
       auto now = id(ha_time).now();
       if (!now.is_valid()) {
-        it.print(W / 2, H / 2, id(font_date), TextAlign::CENTER, "Connecting…");
+        it.print(W / 2, H / 2, id(font_date), INK, TextAlign::CENTER, "Connecting…");
         return;
       }
 
       // --------------------------------------------------------- structure
-      it.filled_rectangle(LEFT_W, 16, 2, H - STATUS_H - 28);   // vertical rule
-      it.filled_rectangle(0, H - STATUS_H, W, 2);              // status rule
+      it.filled_rectangle(LEFT_W, 16, 2, H - STATUS_H - 28, INK);   // vertical rule
+      it.filled_rectangle(0, H - STATUS_H, W, 2, INK);              // status rule
 
       // staleness tell: data stays rendered from RAM cache during HA
       // outages, but after 10 minutes without the API, stop pretending
@@ -472,7 +466,7 @@ display:
                       esphome::api::global_api_server->is_connected();
         if (api_ok || id(last_api_ok) == 0) id(last_api_ok) = now.timestamp;
         if (!api_ok && now.timestamp - id(last_api_ok) > 600)
-          it.print(10, 10, id(mdi_sm), "\U000F0164");
+          it.print(10, 10, id(mdi_sm), INK, "\U000F0164");
       }
 
       // ------------------------------------------------------------- clock
@@ -481,11 +475,11 @@ display:
       int hr = now.hour % 12; if (hr == 0) hr = 12;
       char clock_s[8], date_s[40];
       snprintf(clock_s, sizeof(clock_s), "%d:%02d", hr, now.minute);
-      it.print(COL_C, 18, id(font_clock), TextAlign::TOP_CENTER, clock_s);
+      it.print(COL_C, 18, id(font_clock), INK, TextAlign::TOP_CENTER, clock_s);
       snprintf(date_s, sizeof(date_s), "%s, %s %d",
                WDAY_FULL[(now.day_of_week - 1) % 7], MON_FULL[now.month - 1],
                now.day_of_month);
-      it.print(COL_C, 148, id(font_date), TextAlign::TOP_CENTER, date_s);
+      it.print(COL_C, 148, id(font_date), INK, TextAlign::TOP_CENTER, date_s);
 
       hline(MARGIN, 192, LEFT_W - 2 * MARGIN, 2);
 
@@ -524,18 +518,18 @@ display:
       else if (cond == "hail") wx_label = "Hail";
       else if (cond == "windy" || cond == "windy-variant") wx_label = "Windy";
 
-      if (wx_icon != nullptr) it.print(24, 204, id(mdi_lg), wx_icon);
+      if (wx_icon != nullptr) it.print(24, 204, id(mdi_lg), INK, wx_icon);
       if (ok(id(wx_temp)))
-        it.printf(124, 200, id(font_temp), "%.0f°", id(wx_temp).state);
+        it.printf(124, 200, id(font_temp), INK, "%.0f°", id(wx_temp).state);
       // condition line spans the full column below the icon/temp row — the
       // space right of the icon can't fit "Partly cloudy · feels 100°"
       if (ok(id(wx_feels)))
-        it.printf(COL_C, 284, id(font_small), TextAlign::TOP_CENTER,
+        it.printf(COL_C, 284, id(font_small), INK, TextAlign::TOP_CENTER,
                   "%s · feels %.0f°", wx_label, id(wx_feels).state);
       else
-        it.print(COL_C, 284, id(font_small), TextAlign::TOP_CENTER, wx_label);
+        it.print(COL_C, 284, id(font_small), INK, TextAlign::TOP_CENTER, wx_label);
       if (ok(id(wx_high)) && ok(id(wx_low)))
-        it.printf(COL_C, 312, id(font_hl), TextAlign::TOP_CENTER, "H %.0f°   L %.0f°",
+        it.printf(COL_C, 312, id(font_hl), INK, TextAlign::TOP_CENTER, "H %.0f°   L %.0f°",
                   id(wx_high).state, id(wx_low).state);
       {
         // rain % is the max over next-12h buckets passing both the
@@ -554,7 +548,7 @@ display:
         } else if (ok(id(wx_wind))) {
           snprintf(line2, sizeof(line2), "Wind %.0f mph", id(wx_wind).state);
         }
-        if (line2[0]) it.print(COL_C, 344, id(font_small), TextAlign::TOP_CENTER, line2);
+        if (line2[0]) it.print(COL_C, 344, id(font_small), INK, TextAlign::TOP_CENTER, line2);
       }
 
       // --------------------------------------------------- trash/recycling
@@ -570,10 +564,10 @@ display:
           int lw = text_w(label, id(font_hdr));
           int total = (recycling ? 2 : 1) * 34 + lw;
           int x = COL_C - total / 2;
-          it.print(x, 378, id(mdi_md), COLOR_OFF, "\U000F0A7A");
+          it.print(x, 378, id(mdi_md), PAPER, "\U000F0A7A");
           x += 34;
-          if (recycling) { it.print(x, 378, id(mdi_md), COLOR_OFF, "\U000F044C"); x += 34; }
-          it.print(x, 391, id(font_hdr), COLOR_OFF, TextAlign::CENTER_LEFT, label);
+          if (recycling) { it.print(x, 378, id(mdi_md), PAPER, "\U000F044C"); x += 34; }
+          it.print(x, 391, id(font_hdr), PAPER, TextAlign::CENTER_LEFT, label);
         } else if (ok(id(tmrw_high)) && ok(id(tmrw_low))) {
           // no trash badge tonight: tomorrow's forecast fills the slot
           char base[40];
@@ -589,8 +583,8 @@ display:
           const char *g = id(tmrw_cond).has_state() ? cond_glyph(id(tmrw_cond).state, true) : nullptr;
           int total = (g != nullptr ? 34 : 0) + text_w(line.c_str(), id(font_status));
           int x = COL_C - total / 2;
-          if (g != nullptr) { it.print(x, 378, id(mdi_md), g); x += 34; }
-          it.print(x, 391, id(font_status), TextAlign::CENTER_LEFT, line.c_str());
+          if (g != nullptr) { it.print(x, 378, id(mdi_md), INK, g); x += 34; }
+          it.print(x, 391, id(font_status), INK, TextAlign::CENTER_LEFT, line.c_str());
         }
       }
 
@@ -682,7 +676,7 @@ display:
             int dow = (int)((days_from_civil(yy, mm, dd) + 4) % 7);  // 0 = Sunday
             snprintf(hdr, sizeof(hdr), "%s %s %d", WDAY3[dow], MON3[mm - 1], dd);
           }
-          it.print(x0, y, id(font_hdr), hdr);
+          it.print(x0, y, id(font_hdr), INK, hdr);
           int hw = text_w(hdr, id(font_hdr));
 
           // right-aligned day icons: [on-call chip][status]
@@ -692,15 +686,15 @@ display:
           const char *stg = status_glyph(st);
           if (stg != nullptr) {
             icon_x -= 22;
-            it.print(icon_x, y - 2, id(mdi_sm), stg);
+            it.print(icon_x, y - 2, id(mdi_sm), INK, stg);
           }
           if (oc == 'P') {
             icon_x -= 36;
             pill(icon_x, y - 3, icon_x + 28, y + 19);
-            it.print(icon_x + 4, y - 2, id(mdi_sm), COLOR_OFF, "\U000F011E");
+            it.print(icon_x + 4, y - 2, id(mdi_sm), PAPER, "\U000F011E");
           } else if (oc == 'S') {
             icon_x -= 30;
-            it.print(icon_x + 4, y - 2, id(mdi_sm), "\U000F011E");
+            it.print(icon_x + 4, y - 2, id(mdi_sm), INK, "\U000F011E");
           }
           int rule_end = (icon_x < x1) ? icon_x - 10 : x1;
           if (rule_end > x0 + hw + 12)
@@ -711,17 +705,17 @@ display:
             if (e.date != d) continue;
             if (y > H - STATUS_H - 44) break;
             int cy = y + 15;
-            it.filled_circle(x0 + 13, cy, 13);
-            it.print(x0 + 13, cy, id(font_badge), COLOR_OFF, TextAlign::CENTER, e.who.c_str());
+            it.filled_circle(x0 + 13, cy, 13, INK);
+            it.print(x0 + 13, cy, id(font_badge), PAPER, TextAlign::CENTER, e.who.c_str());
             int tw2 = text_w(e.label.c_str(), id(font_evtime));
-            it.print(x1, cy - 9, id(font_evtime), TextAlign::TOP_RIGHT, e.label.c_str());
+            it.print(x1, cy - 9, id(font_evtime), INK, TextAlign::TOP_RIGHT, e.label.c_str());
             int max_w = (x1 - tw2 - 16) - (x0 + 26 + 12);
             std::string t = e.title;
             if (text_w(t.c_str(), id(font_title)) > max_w) {
               while (t.size() > 1 && text_w((t + "…").c_str(), id(font_title)) > max_w) t.pop_back();
               t += "…";
             }
-            it.print(x0 + 26 + 12, cy - 12, id(font_title), t.c_str());
+            it.print(x0 + 26 + 12, cy - 12, id(font_title), INK, t.c_str());
             y += 42;
           }
         }
@@ -837,11 +831,11 @@ display:
           int wd2 = item_w(i);
           if (i.alert) {
             pill(x, y0 + 10, x + wd2, H - 10);
-            it.print(x + pad, cy - 13, id(mdi_md), COLOR_OFF, i.icon);
-            it.print(x + pad + iw + 8, cy, id(font_status_b), COLOR_OFF, TextAlign::CENTER_LEFT, i.text.c_str());
+            it.print(x + pad, cy - 13, id(mdi_md), PAPER, i.icon);
+            it.print(x + pad + iw + 8, cy, id(font_status_b), PAPER, TextAlign::CENTER_LEFT, i.text.c_str());
           } else {
-            it.print(x, cy - 13, id(mdi_md), i.icon);
-            it.print(x + iw + 8, cy, id(font_status), TextAlign::CENTER_LEFT, i.text.c_str());
+            it.print(x, cy - 13, id(mdi_md), INK, i.icon);
+            it.print(x + iw + 8, cy, id(font_status), INK, TextAlign::CENTER_LEFT, i.text.c_str());
           }
           x += wd2 + gap;
         }

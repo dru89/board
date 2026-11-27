@@ -96,7 +96,11 @@ Build with the pinned ESPHome version (**2026.11.1**) and soak any version bump 
 5 minutes before trusting it. A 2026.9.0 build crash-looped this device: each redraw
 blocks the main loop for several seconds (the driver sends the frame one byte per SPI
 transaction), and on 2026.9 that took ~6.6 s, past the 5 s task watchdog. The config
-now raises the watchdog to 15 s. Redraws on 2026.11.1 take ~4.5 s, same as 2026.6.5.
+now raises the watchdog to 15 s, and the display runs on `epaper_spi` (model
+`waveshare-7.5in-v2`), which replaced the deprecated `waveshare_epaper` driver. It
+sends the frame in 10 ms slices without blocking the loop: minute updates take ~0.75 s,
+full refreshes ~1.9 s. Note that `epaper_spi` treats `COLOR_ON` as white, so the
+lambda draws with explicit `INK`/`PAPER` colors.
 
 USB flashing needs serial access (`uucp` group or `chmod a+rw /dev/ttyUSB0`).
 The device is `eink-dashboard` on the IoT network; mDNS doesn't resolve
